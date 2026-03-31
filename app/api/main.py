@@ -3,15 +3,16 @@ from fastapi.middleware.cors import CORSMiddleware
 import qrcode
 import boto3
 import os
+import hashlib
 from io import BytesIO
+from urllib.parse import urlparse
 
-# Loading Environment variable (AWS Access Key and Secret Key)
 from dotenv import load_dotenv
+
 load_dotenv()
 
 app = FastAPI()
 
-# Allowing CORS for local testing
 origins = [
     "http://localhost:3000"
 ]
@@ -23,52 +24,84 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# AWS S3 Configuration
+AWS_ACCESS_KEY = os.getenv("AWS_ACCESS_KEY")
+AWS_SECRET_KEY = os.getenv("AWS_SECRET_KEY")
+AWS_REGION = os.getenv("AWS_REGION", "eu-central-1")
+BUCKET_NAME = "devops-qr-app-vaishnav-26"  # 
+
+if not AWS_ACCESS_KEY or not AWS_SECRET_KEY:
+    raise ValueError("AWS credentials are missing in the .env file")
+
 s3 = boto3.client(
-    's3',
-    aws_access_key_id=os.getenv("AWS_ACCESS_KEY"),
-    aws_secret_access_key=os.getenv("AWS_SECRET_KEY")
+    "s3",
+    aws_access_key_id=AWS_ACCESS_KEY,
+    aws_secret_access_key=AWS_SECRET_KEY,
+    region_name=AWS_REGION
 )
 
-bucket_name = 'YOUR_BUCKET_NAME'  # Not configured the bucket yet so this is a filler name
+
+def is_valid_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        return parsed.scheme in ["http", "https"] and bool(parsed.netloc)
+    except Exception:
+        return False
+
+
+def generate_file_name(url: str) -> str:
+    url_hash = hashlib.sha256(url.strip().encode("utf-8")).hexdigest()
+    return f"qr_codes/{url_hash}.png"
+
+
+def get_s3_url(bucket_name: str, region: str, file_name: str) -> str:
+    if region == "us-east-1":
+        return f"https://{bucket_name}.s3.amazonaws.com/{file_name}"
+    return f"https://{bucket_name}.s3.{region}.amazonaws.com/{file_name}"
 
 
 @app.post("/generate-qr/")
 async def generate_qr(url: str):
-    # Generate QR Code
-    qr = qrcode.QRCode(
-        version=1,
-        error_correction=qrcode.constants.ERROR_CORRECT_L,
-        box_size=10,
-        border=4,
-    )
-    qr.add_data(url)
-    qr.make(fit=True)
+    if not is_valid_url(url):
+        raise HTTPException(status_code=400, detail="Invalid URL. Please enter a full URL starting with http:// or https://")
 
-    img = qr.make_image(fill_color="black", back_color="white")
-
-    # Save QR Code to BytesIO object
-    img_byte_arr = BytesIO()
-    img.save(img_byte_arr, format='PNG')
-    img_byte_arr.seek(0)
-
-    # Generate file name for S3
-    file_name = f"qr_codes/{url.split('//')[-1]}.png"
+    file_name = generate_file_name(url)
+    s3_url = get_s3_url(BUCKET_NAME, AWS_REGION, file_name)
 
     try:
+        # Check if QR already exists in S3
+        try:
+            s3.head_object(Bucket=BUCKET_NAME, Key=file_name)
+            return {"qr_code_url": s3_url, "message": "QR code already exists"}
+        except s3.exceptions.ClientError:
+            pass
+
+        # Generate QR Code
+        qr = qrcode.QRCode(
+            version=1,
+            error_correction=qrcode.constants.ERROR_CORRECT_L,
+            box_size=10,
+            border=4,
+        )
+        qr.add_data(url)
+        qr.make(fit=True)
+
+        img = qr.make_image(fill_color="black", back_color="white")
+
+        # Save QR code to memory
+        img_byte_arr = BytesIO()
+        img.save(img_byte_arr, format="PNG")
+        img_byte_arr.seek(0)
+
         # Upload to S3
         s3.put_object(
-            Bucket=bucket_name,
+            Bucket=BUCKET_NAME,
             Key=file_name,
-            Body=img_byte_arr,
-            ContentType='image/png',
-            ACL='public-read'
+            Body=img_byte_arr.getvalue(),
+            ContentType="image/png",
+            ACL="public-read"
         )
 
-        # Generate the S3 URL
-        s3_url = f"https://{bucket_name}.s3.amazonaws.com/{file_name}"
-
-        return {"qr_code_url": s3_url}
+        return {"qr_code_url": s3_url, "message": "QR code generated successfully"}
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
