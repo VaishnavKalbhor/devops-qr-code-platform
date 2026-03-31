@@ -1,0 +1,28 @@
+# env files
+.env
+.env.*
+!.env.example
+
+
+# frontend
+node_modules/
+.next/
+
+# python
+__pycache__/
+.venv/
+venv/
+
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# logs
+*.log
+
+# system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
